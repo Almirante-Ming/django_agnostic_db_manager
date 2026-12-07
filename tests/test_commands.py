@@ -16,6 +16,7 @@ import json
 import shutil
 import tarfile
 import tempfile
+import unittest
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,7 @@ from unittest import mock
 from django.core.management import CommandError, call_command
 from django.test import override_settings
 
+from db_portability import encryption as enc
 from db_portability import services as svc
 from db_portability.tests.base import (
     PortabilityTestCase, host_apps_outside_fixtures, require_fixture_apps,
@@ -365,3 +367,49 @@ class ImportCommandMigrationCompatibilityTests(PortabilityTestCase):
         self._drop_sales()
         _run('import_database', f'--input={self.archive}')
         self.assertTrue(SalesPerson.objects.filter(pk=self.sales_person.pk).exists())
+
+
+@unittest.skipUnless(enc.available(), 'cryptography not installed')
+class EncryptedPackageTests(PortabilityTestCase):
+    """extract_database --encrypt / import_database on an encrypted package."""
+
+    def setUp(self):
+        self.sales_person = SalesPerson.objects.create(name='Dana', quota=4)
+        BrandingConfig.objects.create(department='sales', headline='Sales HQ')
+        self.out_dir = _tempdir(self)
+        _tracking_upload.calls = []
+
+    def _extract_encrypted(self, *extra):
+        output = _run('extract_database', '--department=sales', '--encrypt',
+                      f'--output-dir={self.out_dir}', *extra)
+        packages = list(self.out_dir.glob('*.tar.gz.enc'))
+        self.assertEqual(len(packages), 1)
+        return packages[0], output
+
+    def test_encrypt_flag_leaves_only_the_encrypted_package(self):
+        package, output = self._extract_encrypted()
+        self.assertEqual(list(self.out_dir.glob('*.tar.gz')), [])
+        self.assertTrue(enc.is_encrypted(package))
+        self.assertIn(str(package), output)
+
+    def test_encrypted_package_imports(self):
+        package, _ = self._extract_encrypted()
+        SalesPerson.objects.all().delete()
+        Person.objects.filter(pk=self.sales_person.pk).delete()
+        BrandingConfig.objects.filter(department='sales').delete()
+
+        _run('import_database', f'--input={package}')
+
+        self.assertEqual(SalesPerson.objects.get(pk=self.sales_person.pk).quota, 4)
+
+    def test_package_under_a_key_no_longer_configured_is_refused(self):
+        package, _ = self._extract_encrypted()
+        with override_settings(SECRET_KEY='another-key', SECRET_KEY_FALLBACKS=[]):
+            with self.assertRaisesMessage(CommandError, 'SECRET_KEY_FALLBACKS'):
+                _run('import_database', f'--input={package}', '--dry-run')
+
+    @override_settings(DB_PORTABILITY_UPLOAD_CALLBACK=f'{__name__}._tracking_upload')
+    def test_upload_sends_the_encrypted_file(self):
+        package, _ = self._extract_encrypted('--upload')
+        self.assertEqual(len(_tracking_upload.calls), 1)
+        self.assertEqual(Path(_tracking_upload.calls[0][0]), package)

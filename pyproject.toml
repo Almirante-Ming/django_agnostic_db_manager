@@ -1,6 +1,6 @@
 [project]
 name = "django-db-portability"
-version = "1.0.1"
+version = "1.1.0"
 description = "SGBD-agnostic data extraction/import for Django, as two management commands (extract_database/import_database). No raw SQL, no pg_dump/mysqldump/COPY -- only Django's own ORM/serializers/migrations."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -14,11 +14,19 @@ requires-python = ">=3.12"
 dependencies = [
     "django>=6.0",
 ]
+
 classifiers = [
     "Framework :: Django",
     "License :: OSI Approved :: BSD License",
     "Programming Language :: Python :: 3",
     "Intended Audience :: Developers",
+]
+
+# File encryption (`--encrypt`, encrypt_file/decrypt_file) is optional and
+# imported lazily; without it every other feature works.
+[project.optional-dependencies]
+encryption = [
+    "cryptography>=42",
 ]
 
 # Everything needed to develop and test this package on its own, with no
@@ -27,7 +35,8 @@ classifiers = [
 #     uv sync --no-install-project --group dev
 #     .venv/bin/python tests/runtests.py
 #
-# The suite needs nothing beyond Django itself -- it brings its own
+# The suite needs nothing beyond Django itself (plus `cryptography`, for
+# the encryption tests, which skip without it) -- it brings its own
 # settings, an in-memory SQLite database and its own fixture apps -- so
 # this group exists to pin that, not to add test machinery. In a host
 # project the same tests are picked up by a plain `manage.py test`; see
@@ -43,6 +52,7 @@ classifiers = [
 [dependency-groups]
 dev = [
     "django>=6.0",
+    "cryptography>=42",
 ]
 
 [build-system]

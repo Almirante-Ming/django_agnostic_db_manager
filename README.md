@@ -53,6 +53,16 @@ client, a cloud-drive SDK) is **your project's dependency, not this
 app's**: the callback is resolved from a dotted path at call time and
 never imported here.
 
+**Optional: `cryptography`**, only for file encryption (`--encrypt`,
+`encrypt_file`/`decrypt_file`). Install with the extra:
+
+```bash
+pip install 'django-db-portability[encryption]'
+```
+
+It is imported lazily: without it everything else works, and only the
+encryption paths fail, with a message naming the extra.
+
 ## Usage
 
 ```bash
@@ -87,12 +97,13 @@ manage.py import_database --input <package> --dry-run
 | `--output-dir <path>` | `BASE_DIR/db_extracts` | Where the `.tar.gz` is written. |
 | `--upload` | off | Also run the configured upload callback. Off means nothing leaves the machine. |
 | `--upload-folder-id <id>` | none | Passed through to the callback as `folder_id` for this run. |
+| `--encrypt` | off | Write `<package>.tar.gz.enc` instead of the plain package (see Encryption). The upload, if requested, sends the encrypted file. |
 
 `import_database`:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--input <path>` | required | The `.tar.gz`, or an already-extracted directory. |
+| `--input <path>` | required | The `.tar.gz`, a `.tar.gz.enc` from `--encrypt` (detected by its header), or an already-extracted directory. |
 | `--dry-run` | off | Validate, check compatibility and conflicts, report, write nothing. |
 
 There is deliberately **no** `--department` on import: the scope is
@@ -154,6 +165,40 @@ anything if the package names a migration this codebase does not
 recognize. That catches restoring a newer backup onto older code, which
 the static `format_version` alone cannot. Packages written before this
 field existed carry no migration state and are treated as compatible.
+
+## Encryption
+
+```bash
+manage.py extract_database --encrypt          # package -> <package>.tar.gz.enc
+manage.py import_database --input <x>.tar.gz.enc
+
+# Any file -- e.g. a pg_dump taken outside this app
+manage.py encrypt_file /backups/db.dump       # -> /backups/db.dump.enc (0600)
+manage.py encrypt_file db.dump --output elsewhere.enc --remove-source
+manage.py decrypt_file /backups/db.dump.enc   # -> /backups/db.dump (refuses to overwrite without --force)
+```
+
+**The key comes from the project's `SECRET_KEY`; there is nothing else to
+configure.** Each file gets its own key: HKDF-SHA256 over `SECRET_KEY` with a
+random salt stored in the file, so no two files share a key. The content is
+AES-256-GCM in 1 MiB chunks (constant memory, any file size); reordering,
+truncation, trailing bytes and any modified byte -- header included -- make
+decryption fail, and a failed decryption leaves no output file. Outputs are
+written atomically with mode `0600`.
+
+**Rotation.** Encryption always uses the current `SECRET_KEY`. Decryption
+tries `SECRET_KEY` and then each entry of Django's `SECRET_KEY_FALLBACKS`
+(the file header carries a short key id, so the right one is picked
+directly). To rotate: put the new key in `SECRET_KEY`, move the old one to
+`SECRET_KEY_FALLBACKS`, and keep it there for as long as files encrypted
+under it must stay readable. **A key removed from both settings makes its
+files unrecoverable** -- keep a copy of every key still protecting a file
+somewhere other than the server that uses it, or losing that server loses
+the backups too.
+
+Rotating `SECRET_KEY` also affects everything else Django signs with it
+(sessions, password-reset links, signed cookies; see Django's docs on
+`SECRET_KEY_FALLBACKS`) -- that is unchanged by this app.
 
 ## Settings
 

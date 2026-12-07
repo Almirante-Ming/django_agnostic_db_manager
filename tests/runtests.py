@@ -32,7 +32,7 @@ def main(argv):
 
     django.setup()
 
-    requested = argv[1:] or ['test_services', 'test_commands']
+    requested = argv[1:] or ['test_services', 'test_commands', 'test_encryption']
     labels = [
         name if name.startswith('db_portability.') else f'db_portability.tests.{name}'
         for name in requested

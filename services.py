@@ -571,6 +571,13 @@ def upload_bundle_with_fallback(bundle_path, folder_id=None):
     return {**result, "status": "uploaded", "local_path": str(bundle_path)}
 
 
+def _is_encrypted_package(path):
+    from db_portability.encryption import MAGIC
+
+    with open(path, 'rb') as fh:
+        return fh.read(len(MAGIC)) == MAGIC
+
+
 def extract_bundle_to_workdir(input_path):
     """Accept a .tar.gz or an already-extracted directory; return the
     directory holding manifest.json + data/.
@@ -580,12 +587,26 @@ def extract_bundle_to_workdir(input_path):
         return input_path
 
     work_dir = Path(tempfile.mkdtemp(prefix='db-portability-import-'))
+    if input_path.is_file() and _is_encrypted_package(input_path):
+        # Encrypted with extract_database --encrypt: decrypt next to the
+        # extraction (temp dir, 0600) and untar that. Key problems surface
+        # as ValueError like any unreadable package.
+        from db_portability import encryption as enc
+
+        plain = work_dir / '.package.tar.gz'
+        try:
+            enc.decrypt_file(input_path, plain)
+        except enc.EncryptionError as exc:
+            raise ValueError(f"Cannot decrypt package: {exc}") from exc
+        input_path = plain
+
     try:
         with tarfile.open(input_path, 'r:gz') as tar:
             tar.extractall(work_dir, filter='data')
     except (tarfile.TarError, OSError, EOFError) as exc:
         raise ValueError(f"Invalid or corrupted package: {exc}") from exc
 
+    (work_dir / '.package.tar.gz').unlink(missing_ok=True)
     entries = list(work_dir.iterdir())
     if len(entries) == 1 and entries[0].is_dir():
         return entries[0]

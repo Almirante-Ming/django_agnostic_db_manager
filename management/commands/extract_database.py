@@ -3,6 +3,7 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
+from db_portability import encryption as enc
 from db_portability import services as svc
 
 
@@ -31,6 +32,14 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument(
+            '--encrypt', action='store_true', default=False,
+            help=(
+                'Encrypt the package with a key derived from SECRET_KEY '
+                '(writes <package>.enc and removes the plain one). Needs the '
+                '[encryption] extra; import_database reads it back directly.'
+            ),
+        )
+        parser.add_argument(
             '--upload-folder-id', default=None,
             help='Destination folder passed to the upload callback for this run.',
         )
@@ -49,6 +58,15 @@ class Command(BaseCommand):
             archive_path = svc.create_bundle_archive(
                 work_dir, output_dir=Path(output_dir) if output_dir else None,
             )
+
+        if options.get('encrypt'):
+            plain = Path(archive_path)
+            try:
+                archive_path = enc.encrypt_file(plain, plain.with_name(plain.name + '.enc'))
+            except enc.EncryptionError as exc:
+                plain.unlink(missing_ok=True)
+                raise CommandError(f'{exc} No package was kept.') from exc
+            plain.unlink()
 
         scope = manifest['scope']
         scope_label = (
