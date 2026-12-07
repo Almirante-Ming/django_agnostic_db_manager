@@ -1,6 +1,6 @@
 [project]
 name = "django-db-portability"
-version = "1.0.0"
+version = "1.0.1"
 description = "SGBD-agnostic data extraction/import for Django, as two management commands (extract_database/import_database). No raw SQL, no pg_dump/mysqldump/COPY -- only Django's own ORM/serializers/migrations."
 readme = "README.md"
 license = { file = "LICENSE" }

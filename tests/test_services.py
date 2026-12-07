@@ -22,10 +22,10 @@ from unittest import mock
 from django.db import connection
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings
 
 from db_portability import services as svc
-from db_portability.tests.base import PortabilityTestCase, require_fixture_apps
+from db_portability.tests.base import FIXTURE_SETTINGS, PortabilityTestCase, require_fixture_apps
 
 # Importing the fixture models requires their apps to be installed, so the
 # skip check has to run first -- hence the imports below the call.
@@ -257,6 +257,64 @@ class MigrationStateTests(PortabilityTestCase):
             {'migrations': {'app_that_does_not_exist': ['0001_initial']}},
         )
         self.assertEqual(unknown, ['app_that_does_not_exist.0001_initial'])
+
+
+@override_settings(**FIXTURE_SETTINGS)
+class DumpReadsOneSnapshotTests(TransactionTestCase):
+    """Every model of a package must come from the same moment. Read one
+    query per model outside a transaction and a write landing between two
+    of them leaves a row whose foreign key points at a row the package does
+    not have -- the import then fails, long after the extraction "passed"."""
+
+    def test_every_queryset_is_read_inside_one_transaction(self):
+        SalesPerson.objects.create(name='Dana')
+        seen = []
+        real_write = svc._write_querysets
+
+        def spy(*args, **kwargs):
+            seen.append(connection.in_atomic_block)
+            return real_write(*args, **kwargs)
+
+        with mock.patch.object(svc, '_write_querysets', side_effect=spy):
+            svc.dump_apps_to_bundle(_tempdir(self))
+        self.assertTrue(seen)
+        self.assertTrue(all(seen))
+        self.assertFalse(connection.in_atomic_block)
+
+    def test_postgresql_reads_at_repeatable_read(self):
+        """The isolation level has to be the first statement of the
+        transaction, and only PostgreSQL needs it (SQLite's read transaction
+        and InnoDB's default already give one snapshot)."""
+        issued = []
+
+        class Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params=None):
+                issued.append(sql)
+
+        from django.db import connections
+        wrapper = connections['default']
+        with mock.patch.object(type(wrapper), 'vendor', 'postgresql'), \
+                mock.patch.object(wrapper, 'cursor', return_value=Cursor()), \
+                mock.patch.object(svc, '_dump_apps', return_value={}):
+            svc.dump_apps_to_bundle(_tempdir(self))
+        # The test database is SQLite, whose backend opens the transaction
+        # with its own BEGIN through the same cursor; PostgreSQL does not.
+        self.assertEqual(
+            [sql for sql in issued if sql != 'BEGIN'],
+            ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'],
+        )
+
+    def test_inside_a_callers_transaction_uses_it(self):
+        from django.db import transaction
+        with transaction.atomic():
+            manifest = svc.dump_apps_to_bundle(_tempdir(self))
+        self.assertEqual(manifest['scope'], {'type': 'full'})
 
 
 class DumpAppsToBundleTests(PortabilityTestCase):

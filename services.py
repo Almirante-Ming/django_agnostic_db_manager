@@ -23,6 +23,7 @@ simply unavailable. See README.md for the full description of each.
 """
 
 import json
+from contextlib import contextmanager
 import logging
 import tarfile
 import tempfile
@@ -433,14 +434,46 @@ def _model_counts(querysets, schema):
     return counts
 
 
+SNAPSHOT_ISOLATION_SQL = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'
+
+
+@contextmanager
+def _one_snapshot():
+    """Read every model of a package from the same moment.
+
+    One query per model outside a transaction lets a write land between
+    two of them: the package then holds a row whose foreign key points at
+    a row it does not have, and the import fails long after the extraction
+    "passed". Inside one transaction SQLite's read transaction and InnoDB's
+    default REPEATABLE READ already give a single snapshot; PostgreSQL's
+    default READ COMMITTED does not, so it is raised -- as the first
+    statement, the only place PostgreSQL accepts it. A caller already in a
+    transaction has fixed what it reads; that one is used as is.
+    """
+    if connection.in_atomic_block:
+        yield
+        return
+    with transaction.atomic():
+        if connection.vendor == 'postgresql':
+            with connection.cursor() as cursor:
+                cursor.execute(SNAPSHOT_ISOLATION_SQL)
+        yield
+
+
 def dump_apps_to_bundle(work_dir, department=None):
     """Write manifest.json + data/<app>.json into work_dir. Returns the manifest.
 
     Reads the source database as it is: models whose table it does not
     have are skipped, fields whose column it does not have are left out,
     and both are listed under manifest["schema_gaps"]. The migrations the
-    data was read at go in manifest["migrations"].
+    data was read at go in manifest["migrations"]. Everything is read from
+    one snapshot (`_one_snapshot`).
     """
+    with _one_snapshot():
+        return _dump_apps(work_dir, department)
+
+
+def _dump_apps(work_dir, department=None):
     work_dir = Path(work_dir)
     data_dir = work_dir / 'data'
     data_dir.mkdir(parents=True, exist_ok=True)
